@@ -1,0 +1,59 @@
+name: GitOps Image Update
+
+on:
+  workflow_run:
+    workflows: ["CI/CD Main"]
+    types: [completed]
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  INFRA_REPO: ${{ github.repository_owner }}/infra
+  INFRA_BRANCH: main
+
+permissions:
+  contents: read
+
+jobs:
+  update-image:
+    name: Update Image Tag in Infra Repo
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Compute image tag
+        id: tag
+        run: |
+          SHORT_SHA=$(echo "${{ github.event.workflow_run.head_sha }}" | cut -c1-7)
+          echo "image-tag=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:main-${SHORT_SHA}" >> $GITHUB_OUTPUT
+          echo "short-sha=${SHORT_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Checkout infra repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.INFRA_REPO }}
+          token: ${{ secrets.INFRA_REPO_TOKEN }}
+          ref: ${{ env.INFRA_BRANCH }}
+
+      - name: Setup Kustomize
+        uses: imranismail/setup-kustomize@v2
+
+      - name: Update image tag
+        run: |
+          cd apps/go-test/base
+          kustomize edit set image ghcr.io/jkappers/go-test=${{ steps.tag.outputs.image-tag }}
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit --no-gpg-sign -m "chore(go-test): update image to ${{ steps.tag.outputs.short-sha }}"
+            git push
+          fi
